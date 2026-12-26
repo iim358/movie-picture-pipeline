@@ -1,0 +1,65 @@
+name: Backend Continuous Integration
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'starter/backend/**'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Backend Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup backend dependencies
+        uses: ./.github/actions/setup-backend
+
+      - name: Run Flake8
+        working-directory: starter/backend
+        run: pipenv run lint
+
+  test:
+    name: Backend Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup backend dependencies
+        uses: ./.github/actions/setup-backend
+
+      - name: Run unit tests
+        working-directory: starter/backend
+        run: pipenv run test
+
+  build:
+    name: Backend Docker Build
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Build Docker image
+        working-directory: starter/backend
+        run: docker build --tag "mp-backend:${GITHUB_SHA}" .
+
+      - name: Verify Docker image
+        run: docker image inspect "mp-backend:${GITHUB_SHA}"
+
+      - name: Report successful build
+        run: |
+          echo "### Backend CI completed successfully" >> "$GITHUB_STEP_SUMMARY"
+          echo "Lint, tests and Docker build passed." >> "$GITHUB_STEP_SUMMARY"

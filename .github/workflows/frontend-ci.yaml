@@ -1,0 +1,74 @@
+name: Frontend Continuous Integration
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'starter/frontend/**'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  REACT_APP_MOVIE_API_URL: http://localhost:5000
+
+jobs:
+  lint:
+    name: Frontend Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup frontend dependencies
+        uses: ./.github/actions/setup-frontend
+
+      - name: Run ESLint
+        working-directory: starter/frontend
+        run: npm run lint
+
+  test:
+    name: Frontend Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup frontend dependencies
+        uses: ./.github/actions/setup-frontend
+
+      - name: Run unit tests
+        working-directory: starter/frontend
+        run: CI=true npm test
+
+  build:
+    name: Frontend Docker Build
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup frontend dependencies
+        uses: ./.github/actions/setup-frontend
+
+      - name: Build Docker image
+        working-directory: starter/frontend
+        run: |
+          docker build \
+            --build-arg REACT_APP_MOVIE_API_URL="$REACT_APP_MOVIE_API_URL" \
+            --tag "mp-frontend:${GITHUB_SHA}" .
+
+      - name: Verify Docker image
+        run: docker image inspect "mp-frontend:${GITHUB_SHA}"
+
+      - name: Report successful build
+        run: |
+          echo "### Frontend CI completed successfully" >> "$GITHUB_STEP_SUMMARY"
+          echo "Lint, tests and Docker build passed." >> "$GITHUB_STEP_SUMMARY"
