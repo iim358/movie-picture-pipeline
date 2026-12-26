@@ -282,12 +282,36 @@ resource "aws_iam_user_policy_attachment" "github_action_user_permission" {
 data "aws_iam_policy_document" "github_policy" {
   statement {
     effect    = "Allow"
-    actions   = ["ecr:*", "eks:*", "ec2:*"]
+    actions   = ["ecr:GetAuthorizationToken"]
     resources = ["*"]
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "ecr:BatchCheckLayerAvailability",
+      "ecr:BatchGetImage",
+      "ecr:CompleteLayerUpload",
+      "ecr:GetDownloadUrlForLayer",
+      "ecr:InitiateLayerUpload",
+      "ecr:UploadLayerPart",
+      "ecr:PutImage",
+      "ecr:DescribeImages"
+    ]
+    resources = [
+      aws_ecr_repository.frontend.arn,
+      aws_ecr_repository.backend.arn
+    ]
+  }
+
+  statement {
+    effect    = "Allow"
+    actions   = ["eks:DescribeCluster"]
+    resources = [aws_eks_cluster.main.arn]
   }
 }
 
-# Grant github-action-user cluster admin through an EKS access entry.
+# Grant namespace-limited deployment access through an EKS access entry.
 # This replaces the manual init.sh step, which required bash, jq and a Linux-only binary.
 resource "aws_eks_access_entry" "github_action_user" {
   cluster_name  = aws_eks_cluster.main.name
@@ -298,10 +322,11 @@ resource "aws_eks_access_entry" "github_action_user" {
 resource "aws_eks_access_policy_association" "github_action_user" {
   cluster_name  = aws_eks_cluster.main.name
   principal_arn = aws_iam_user.github_action_user.arn
-  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSEditPolicy"
 
   access_scope {
-    type = "cluster"
+    type       = "namespace"
+    namespaces = ["default"]
   }
 
   depends_on = [aws_eks_access_entry.github_action_user]

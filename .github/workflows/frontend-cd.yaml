@@ -1,0 +1,172 @@
+name: Frontend Continuous Deployment
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'starter/frontend/**'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  REACT_APP_MOVIE_API_URL: ${{ vars.REACT_APP_MOVIE_API_URL }}
+
+jobs:
+  lint:
+    name: Frontend Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup frontend dependencies
+        uses: ./.github/actions/setup-frontend
+
+      - name: Run ESLint
+        working-directory: starter/frontend
+        run: npm run lint
+
+  test:
+    name: Frontend Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup frontend dependencies
+        uses: ./.github/actions/setup-frontend
+
+      - name: Run unit tests
+        working-directory: starter/frontend
+        run: CI=true npm test
+
+
+  build:
+    name: Frontend Docker Build and Push
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    environment: AWS-Deployment
+
+    env:
+      ECR_URI: ${{ vars.FRONTEND_ECR_URI }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build Docker image
+        working-directory: starter/frontend
+        run: |
+          IMAGE="${ECR_URI}:${GITHUB_SHA}"
+          test -n "$REACT_APP_MOVIE_API_URL"
+          docker build --build-arg REACT_APP_MOVIE_API_URL="$REACT_APP_MOVIE_API_URL" --tag "$IMAGE" .
+
+      - name: Push tagged image
+        run: docker push "${ECR_URI}:${GITHUB_SHA}"
+
+      - name: Verify ECR image
+        run: |
+          aws ecr describe-images \
+            --repository-name frontend \
+            --image-ids imageTag="$GITHUB_SHA"
+
+  deploy:
+    name: Deploy Frontend to EKS
+    needs: build
+    runs-on: ubuntu-latest
+    environment: AWS-Deployment
+    timeout-minutes: 20
+
+    env:
+      ECR_URI: ${{ vars.FRONTEND_ECR_URI }}
+      CLUSTER_NAME: ${{ vars.EKS_CLUSTER_NAME }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: v1.35.0
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Configure Kubernetes access
+        run: |
+          aws eks update-kubeconfig \
+            --name "$CLUSTER_NAME" \
+            --region "${{ vars.AWS_REGION }}"
+
+      - name: Apply Kubernetes manifests with SHA tag
+        working-directory: starter/frontend/k8s
+        run: |
+          printf '\nimages:\n- name: frontend\n  newName: "%s"\n  newTag: "%s"\n' \
+            "$ECR_URI" "$GITHUB_SHA" >> kustomization.yaml
+
+          kubectl kustomize . | kubectl apply -f -
+
+      - name: Verify deployment rollout
+        run: |
+          kubectl rollout status deployment/frontend --timeout=300s
+          kubectl get deployment frontend
+          kubectl get pods -l app=frontend
+          kubectl get svc frontend
+
+      - name: Wait for load balancer
+        run: |
+          HOST=""
+          for ATTEMPT in $(seq 1 60); do
+            HOST=$(kubectl get svc frontend \
+              -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+
+            if [ -n "$HOST" ]; then
+              break
+            fi
+
+            sleep 10
+          done
+
+          test -n "$HOST"
+          echo "SERVICE_URL=http://$HOST" >> "$GITHUB_ENV"
+
+      - name: Post-deployment smoke test
+        run: |
+          for ATTEMPT in $(seq 1 60); do
+            if curl -fLsS --connect-timeout 5 --max-time 15 \
+              "$SERVICE_URL/" -o /tmp/smoke-response; then
+              if grep -q 'id="root"' /tmp/smoke-response; then
+                echo "Smoke test passed."
+                echo "### Frontend deployment successful" >> "$GITHUB_STEP_SUMMARY"
+                echo "Image: ${ECR_URI}:${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
+                echo "URL: $SERVICE_URL" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+            fi
+
+            sleep 10
+          done
+
+          echo "Smoke test failed."
+          exit 1
